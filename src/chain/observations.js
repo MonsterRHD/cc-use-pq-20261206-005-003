@@ -70,10 +70,11 @@ export function summarizeConditions(leg, policy, samples) {
 }
 
 export function evaluateLeg(ledger, shipment, leg) {
-  const seal = ledger.canonicalAt(shipment.id, leg.id, SEAL_SLOT);
-  const samples = ledger.canonicalThrough(shipment.id, leg.id, 0, MAX_SAMPLES - 1);
-  const review = ledger.review(shipment.id, leg.id);
-  const quarantined = ledger.quarantine(shipment.id, leg.id);
+  const transport = shipment.transportId;
+  const seal = ledger.canonicalAt(transport, leg.id, SEAL_SLOT);
+  const samples = ledger.canonicalThrough(transport, leg.id, 0, MAX_SAMPLES - 1);
+  const review = ledger.review(transport, leg.id);
+  const quarantined = ledger.quarantine(transport, leg.id);
   return evaluateEvidence(shipment.policy, leg, { seal, samples, review, quarantined });
 }
 

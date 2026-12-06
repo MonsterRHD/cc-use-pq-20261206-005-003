@@ -40,7 +40,7 @@ export function recordReview(ledger, shipment, legId, operator, payload, now) {
   requireCapability(operator, 'witness', new Set([leg.to]));
   const proposed = reviewFields(payload);
   return ledger.write(() => {
-    const existing = reviewView(ledger.review(shipment.id, leg.id));
+    const existing = reviewView(ledger.review(shipment.transportId, leg.id));
     if (existing) {
       if (existing.requestId === proposed.requestId && existing.operator === operator.id &&
           existing.sealDigest === proposed.sealDigest && existing.decision === proposed.decision &&
@@ -61,13 +61,14 @@ export function recordReview(ledger, shipment, legId, operator, payload, now) {
         reasons: assessment.reasons,
       });
     }
-    const review = ledger.saveReview(shipment.id, leg.id, {
+    const review = ledger.saveReview(shipment.transportId, leg.id, {
       ...proposed,
       operator: operator.id,
       site: operator.site,
       recordedAt: now,
     });
-    ledger.appendAudit(shipment.id, 'review_recorded', operator.id, now, {
+    ledger.appendAudit(shipment.transportId, 'review_recorded', operator.id, now, {
+      waybillId: shipment.id,
       legId,
       decision: proposed.decision,
       sealDigest: proposed.sealDigest,

@@ -84,104 +84,108 @@ export class Ledger {
     return this.#transaction('BEGIN', work);
   }
 
-  evidenceByDigest(shipment, leg, digest) {
+  evidenceByDigest(transport, leg, digest) {
     return this.#statement(`
       SELECT digest, slot, category, received_at FROM evidence
-      WHERE shipment = ? AND leg = ? AND digest = ?
-    `).get(shipment, leg, digest);
+      WHERE transport = ? AND leg = ? AND digest = ?
+    `).get(transport, leg, digest);
   }
 
-  canonicalAt(shipment, leg, slot) {
+  canonicalAt(transport, leg, slot) {
     return this.#statement(`
       SELECT digest, slot, received_at, wire FROM evidence
-      WHERE shipment = ? AND leg = ? AND slot = ? AND category = 'canonical'
-    `).get(shipment, leg, slot);
+      WHERE transport = ? AND leg = ? AND slot = ? AND category = 'canonical'
+    `).get(transport, leg, slot);
   }
 
-  canonicalThrough(shipment, leg, fromSlot, throughSlot, limit = 4096) {
+  canonicalThrough(transport, leg, fromSlot, throughSlot, limit = 4096) {
     return this.#statement(`
       SELECT digest, slot, received_at, wire FROM evidence
-      WHERE shipment = ? AND leg = ? AND category = 'canonical' AND slot BETWEEN ? AND ?
+      WHERE transport = ? AND leg = ? AND category = 'canonical' AND slot BETWEEN ? AND ?
       ORDER BY slot LIMIT ?
-    `).all(shipment, leg, fromSlot, throughSlot, limit);
+    `).all(transport, leg, fromSlot, throughSlot, limit);
   }
 
-  canonicalSummary(shipment, leg) {
+  canonicalSummary(transport, leg) {
     return this.#statement(`
       SELECT COUNT(*) AS count, MAX(slot) AS largest_slot FROM evidence
-      WHERE shipment = ? AND leg = ? AND category = 'canonical' AND slot >= 0
-    `).get(shipment, leg);
+      WHERE transport = ? AND leg = ? AND category = 'canonical' AND slot >= 0
+    `).get(transport, leg);
   }
 
-  saveEvidence(envelope, slot, category, at) {
-    const { statement, signature, digest } = envelope;
+  saveEvidence(transport, leg, envelope, slot, category, at) {
+    const { signature, digest } = envelope;
     this.#statement(`
-      INSERT INTO evidence (shipment, leg, digest, slot, category, received_at, wire)
+      INSERT INTO evidence (transport, leg, digest, slot, category, received_at, wire)
       VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(statement.shipmentId, statement.legId, digest, slot, category, at, JSON.stringify({ statement, signature }));
+    `).run(transport, leg, digest, slot, category, at, JSON.stringify({ statement: envelope.statement, signature }));
   }
 
-  quarantine(shipment, leg) {
+  quarantine(transport, leg) {
     return this.#statement(`
-      SELECT triggering_digest, code, recorded_at FROM quarantine WHERE shipment = ? AND leg = ?
-    `).get(shipment, leg);
+      SELECT triggering_digest, code, recorded_at FROM quarantine WHERE transport = ? AND leg = ?
+    `).get(transport, leg);
   }
 
-  holdLeg(shipment, leg, digest, code, at) {
+  holdLeg(transport, leg, digest, code, at) {
     this.#statement(`
-      INSERT INTO quarantine(shipment, leg, triggering_digest, code, recorded_at) VALUES (?, ?, ?, ?, ?)
-    `).run(shipment, leg, digest, code, at);
+      INSERT INTO quarantine(transport, leg, triggering_digest, code, recorded_at) VALUES (?, ?, ?, ?, ?)
+    `).run(transport, leg, digest, code, at);
   }
 
-  signedEvidence(shipment, leg, digest) {
+  signedEvidence(transport, leg, digest) {
     return this.#statement(`
       SELECT digest, slot, category, received_at, wire FROM evidence
-      WHERE shipment = ? AND leg = ? AND digest = ?
-    `).get(shipment, leg, digest);
+      WHERE transport = ? AND leg = ? AND digest = ?
+    `).get(transport, leg, digest);
   }
 
-  review(shipment, leg) {
-    return this.#statement('SELECT * FROM reviews WHERE shipment = ? AND leg = ?').get(shipment, leg);
+  review(transport, leg) {
+    return this.#statement('SELECT * FROM reviews WHERE transport = ? AND leg = ?').get(transport, leg);
   }
 
-  saveReview(shipment, leg, review) {
+  saveReview(transport, leg, review) {
     this.#statement(`
-      INSERT INTO reviews(shipment, leg, request_id, operator, site, seal_digest, decision, note, recorded_at)
+      INSERT INTO reviews(transport, leg, request_id, operator, site, seal_digest, decision, note, recorded_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(shipment, leg, review.requestId, review.operator, review.site, review.sealDigest,
+    `).run(transport, leg, review.requestId, review.operator, review.site, review.sealDigest,
       review.decision, review.note, review.recordedAt);
-    return this.review(shipment, leg);
+    return this.review(transport, leg);
   }
 
-  activePermit(shipment) {
-    return this.#statement("SELECT * FROM permits WHERE shipment = ? AND status = 'active'").get(shipment);
+  activePermit(transport) {
+    return this.#statement("SELECT * FROM permits WHERE transport = ? AND status = 'active'").get(transport);
   }
 
-  redeemedPermit(shipment) {
-    return this.#statement("SELECT * FROM permits WHERE shipment = ? AND status = 'redeemed'").get(shipment);
+  redeemedPermit(transport) {
+    return this.#statement("SELECT * FROM permits WHERE transport = ? AND status = 'redeemed'").get(transport);
   }
 
-  permitByRequest(shipment, requestId) {
-    return this.#statement('SELECT * FROM permits WHERE shipment = ? AND issue_request = ?').get(shipment, requestId);
+  permitByRequest(transport, requestId) {
+    return this.#statement('SELECT * FROM permits WHERE transport = ? AND issue_request = ?').get(transport, requestId);
   }
 
-  permit(shipment, id) {
-    return this.#statement('SELECT * FROM permits WHERE shipment = ? AND id = ?').get(shipment, id);
+  permit(transport, id) {
+    return this.#statement('SELECT * FROM permits WHERE transport = ? AND id = ?').get(transport, id);
   }
 
-  latestPermits(shipment, limit) {
+  permitByIdGlobal(id) {
+    return this.#statement('SELECT * FROM permits WHERE id = ?').get(id);
+  }
+
+  latestPermits(transport, limit) {
     return this.#statement(`
-      SELECT * FROM permits WHERE shipment = ? ORDER BY issued_at DESC, rowid DESC LIMIT ?
-    `).all(shipment, limit);
+      SELECT * FROM permits WHERE transport = ? ORDER BY issued_at DESC, rowid DESC LIMIT ?
+    `).all(transport, limit);
   }
 
-  savePermit(shipment, permit) {
+  savePermit(transport, permit) {
     this.#statement(`
-      INSERT INTO permits(id, shipment, issue_request, issued_by, destination, ttl_ms, issued_at, expires_at, proof, status)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')
-    `).run(permit.id, shipment, permit.requestId, permit.issuedBy, permit.destination, permit.ttlMs,
+      INSERT INTO permits(id, transport, waybill, issue_request, issued_by, destination, ttl_ms, issued_at, expires_at, proof, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')
+    `).run(permit.id, transport, permit.waybill, permit.requestId, permit.issuedBy, permit.destination, permit.ttlMs,
       permit.issuedAt, permit.expiresAt, JSON.stringify(permit.proof));
-    return this.permit(shipment, permit.id);
+    return this.permit(transport, permit.id);
   }
 
   finalizePermit(id, status, at) {
@@ -204,14 +208,68 @@ export class Ledger {
     return this.redemption(id);
   }
 
-  appendAudit(shipment, event, actor, at, facts) {
-    this.#statement('INSERT INTO audit(shipment, event, actor, at, facts) VALUES (?, ?, ?, ?, ?)')
-      .run(shipment, event, actor, at, JSON.stringify(facts));
+  pendingByDigest(digest) {
+    return this.#statement('SELECT * FROM attribution_pending WHERE digest = ?').get(digest);
   }
 
-  auditAfter(shipment, cursor, limit) {
+  pendingList(status, limit) {
     return this.#statement(`
-      SELECT id, event, actor, at, facts FROM audit WHERE shipment = ? AND id > ? ORDER BY id LIMIT ?
-    `).all(shipment, cursor, limit);
+      SELECT * FROM attribution_pending WHERE status = ? ORDER BY received_at ASC, rowid ASC LIMIT ?
+    `).all(status, limit);
+  }
+
+  savePending(pending) {
+    this.#statement(`
+      INSERT INTO attribution_pending
+        (digest, waybill, leg, device, wire, candidates, received_at, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')
+    `).run(pending.digest, pending.waybill, pending.leg, pending.device, pending.wire,
+      JSON.stringify(pending.candidates), pending.receivedAt);
+  }
+
+  resolvePending(digest, resolution) {
+    const result = this.#statement(`
+      UPDATE attribution_pending
+      SET status = 'resolved', resolved_transport = ?, resolved_at = ?, resolution_request = ?,
+          resolver = ?, note = ?
+      WHERE digest = ? AND status = 'pending'
+    `).run(resolution.transport, resolution.at, resolution.requestId, resolution.resolver, resolution.note, digest);
+    if (result.changes !== 1) {
+      throw new Error('attribution pending item is no longer open');
+    }
+  }
+
+  attributionByRequest(operator, requestId) {
+    return this.#statement(
+      'SELECT * FROM attribution_decisions WHERE operator = ? AND request_id = ?'
+    ).get(operator, requestId);
+  }
+
+  attributionByDigest(digest) {
+    return this.#statement('SELECT * FROM attribution_decisions WHERE digest = ?').get(digest);
+  }
+
+  saveAttribution(decision) {
+    const result = this.#statement(`
+      INSERT INTO attribution_decisions
+        (digest, waybill, transport, leg, request_id, operator, site, note, recorded_at, outcome)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(decision.digest, decision.waybill, decision.transport, decision.leg, decision.requestId,
+      decision.operator, decision.site, decision.note, decision.recordedAt, JSON.stringify(decision.outcome));
+    if (result.changes !== 1) {
+      throw new Error('an attribution decision already exists for this digest');
+    }
+    return this.attributionByDigest(decision.digest);
+  }
+
+  appendAudit(transport, event, actor, at, facts) {
+    this.#statement('INSERT INTO audit(transport, event, actor, at, facts) VALUES (?, ?, ?, ?, ?)')
+      .run(transport, event, actor, at, JSON.stringify(facts));
+  }
+
+  auditAfter(transport, cursor, limit) {
+    return this.#statement(`
+      SELECT id, event, actor, at, facts FROM audit WHERE transport = ? AND id > ? ORDER BY id LIMIT ?
+    `).all(transport, cursor, limit);
   }
 }

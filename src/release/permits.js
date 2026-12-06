@@ -9,9 +9,11 @@ function effectiveStatus(row, now) {
 }
 
 export function permitView(row, now) {
+  // shipmentId is the unique transport identity (permits are stored keyed by
+  // transport); the reused external waybill number lives in the issued proof.
   return {
     id: row.id,
-    shipmentId: row.shipment,
+    shipmentId: row.transport ?? row.shipment,
     destination: row.destination,
     issuedBy: row.issued_by,
     issuedAt: row.issued_at,
@@ -35,8 +37,9 @@ function expireIfDue(ledger, row, now) {
   if (!row || row.status !== 'active' || effectiveStatus(row, now) !== 'expired') {
     return false;
   }
+  const transport = row.transport ?? row.shipment;
   ledger.finalizePermit(row.id, 'expired', row.expires_at);
-  ledger.appendAudit(row.shipment, 'permit_expired', 'gateway', now, { permitId: row.id, expiresAt: row.expires_at });
+  ledger.appendAudit(transport, 'permit_expired', 'gateway', now, { permitId: row.id, expiresAt: row.expires_at });
   return true;
 }
 
@@ -45,30 +48,32 @@ export function issuePermit(ledger, shipment, operator, payload, maxTtlMs, now) 
   record(payload, ['requestId', 'ttlMs'], 'permit issue request');
   const requestId = identifier(payload.requestId, 'permit.requestId');
   const ttlMs = integer(payload.ttlMs, 1_000, maxTtlMs, 'permit.ttlMs');
+  const transport = shipment.transportId;
   return ledger.write(() => {
-    const existing = ledger.permitByRequest(shipment.id, requestId);
+    const existing = ledger.permitByRequest(transport, requestId);
     if (existing) {
       if (existing.issued_by !== operator.id || existing.ttl_ms !== ttlMs) {
         conflict('issue_request_conflict', 'the request ID is already bound to different issuance details');
       }
       return { replayed: true, permit: permitView(existing, now) };
     }
-    if (ledger.redeemedPermit(shipment.id)) {
-      conflict('shipment_released', 'the shipment already has a completed redemption');
+    if (ledger.redeemedPermit(transport)) {
+      conflict('shipment_released', 'the transport already has a completed redemption');
     }
-    const current = ledger.activePermit(shipment.id);
+    const current = ledger.activePermit(transport);
     if (current && !expireIfDue(ledger, current, now)) {
-      conflict('active_permit_exists', 'the shipment already has an active permit');
+      conflict('active_permit_exists', 'the transport already has an active permit');
     }
     const assessment = assessShipment(ledger, shipment);
     if (!assessment.eligible) {
-      conflict('shipment_on_hold', 'the shipment cannot be released on the current evidence', {
+      conflict('shipment_on_hold', 'the transport cannot be released on the current evidence', {
         blockers: assessment.blockers,
       });
     }
     const proof = captureProof(shipment, assessment);
-    const permit = ledger.savePermit(shipment.id, {
+    const permit = ledger.savePermit(transport, {
       id: randomUUID(),
+      waybill: shipment.id,
       requestId,
       issuedBy: operator.id,
       destination: shipment.destination,
@@ -77,9 +82,11 @@ export function issuePermit(ledger, shipment, operator, payload, maxTtlMs, now) 
       expiresAt: now + ttlMs,
       proof,
     });
-    ledger.appendAudit(shipment.id, 'permit_issued', operator.id, now, {
+    ledger.appendAudit(transport, 'permit_issued', operator.id, now, {
       permitId: permit.id,
       requestId,
+      transportId: transport,
+      waybillId: shipment.id,
       destination: shipment.destination,
       proofDigest: proof.digest,
     });
@@ -87,19 +94,19 @@ export function issuePermit(ledger, shipment, operator, payload, maxTtlMs, now) 
   });
 }
 
-export function respondToQuarantine(ledger, shipmentId, legId, code, now) {
-  const current = ledger.activePermit(shipmentId);
+export function respondToQuarantine(ledger, transport, legId, code, now) {
+  const current = ledger.activePermit(transport);
   if (current && !expireIfDue(ledger, current, now)) {
     ledger.finalizePermit(current.id, 'revoked', now);
-    ledger.appendAudit(shipmentId, 'permit_revoked', 'gateway', now, {
+    ledger.appendAudit(transport, 'permit_revoked', 'gateway', now, {
       permitId: current.id,
       legId,
       code,
     });
   }
-  const completed = ledger.redeemedPermit(shipmentId);
+  const completed = ledger.redeemedPermit(transport);
   if (completed) {
-    ledger.appendAudit(shipmentId, 'evidence_disputed_after_redemption', 'gateway', now, {
+    ledger.appendAudit(transport, 'evidence_disputed_after_redemption', 'gateway', now, {
       permitId: completed.id,
       legId,
       code,
@@ -111,10 +118,11 @@ export function redeemPermit(ledger, shipment, operator, permitId, payload, now)
   requireCapability(operator, 'redeem', new Set([shipment.destination]));
   record(payload, ['requestId'], 'redemption request');
   const requestId = identifier(payload.requestId, 'redemption.requestId');
+  const transport = shipment.transportId;
   const result = ledger.write(() => {
-    const row = ledger.permit(shipment.id, permitId);
+    const row = ledger.permit(transport, permitId);
     if (!row) {
-      throw new Problem(404, 'permit_not_found', 'the shipment permit was not found');
+      throw new Problem(404, 'permit_not_found', 'the transport permit was not found');
     }
     const existing = ledger.redemption(row.id);
     if (existing) {
@@ -133,18 +141,20 @@ export function redeemPermit(ledger, shipment, operator, permitId, payload, now)
     }
     const assessment = assessShipment(ledger, shipment);
     if (!assessment.eligible || captureProof(shipment, assessment).digest !== JSON.parse(row.proof).digest) {
-      conflict('permit_evidence_changed', 'the shipment no longer qualifies on the issued evidence');
+      conflict('permit_evidence_changed', 'the transport no longer qualifies on the issued evidence');
     }
     const redemption = ledger.saveRedemption(row.id, requestId, operator, now);
     ledger.finalizePermit(row.id, 'redeemed', now);
-    ledger.appendAudit(shipment.id, 'permit_redeemed', operator.id, now, {
+    ledger.appendAudit(transport, 'permit_redeemed', operator.id, now, {
       permitId: row.id,
       requestId,
+      transportId: transport,
+      waybillId: row.waybill ?? shipment.id,
       site: operator.site,
     });
     return {
       replayed: false,
-      permit: permitView(ledger.permit(shipment.id, row.id), now),
+      permit: permitView(ledger.permit(transport, row.id), now),
       redemption: redemptionView(redemption),
     };
   });
@@ -155,9 +165,9 @@ export function redeemPermit(ledger, shipment, operator, permitId, payload, now)
 }
 
 export function permitProof(ledger, shipment, id, now) {
-  const row = ledger.permit(shipment.id, id);
+  const row = ledger.permit(shipment.transportId, id);
   if (!row) {
-    throw new Problem(404, 'permit_not_found', 'the shipment permit was not found');
+    throw new Problem(404, 'permit_not_found', 'the transport permit was not found');
   }
   return {
     permit: permitView(row, now),

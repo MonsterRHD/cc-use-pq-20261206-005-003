@@ -4,7 +4,7 @@ import {
   selection, sha256, timestamp,
 } from './fields.js';
 
-const capabilities = ['witness', 'issue', 'redeem', 'inspect'];
+const capabilities = ['witness', 'issue', 'redeem', 'inspect', 'attribute'];
 const maxLegDurationMs = 31 * 24 * 60 * 60 * 1000;
 const hour = 60 * 60 * 1000;
 
@@ -86,8 +86,21 @@ function legFields(value, devices, sites) {
 }
 
 function shipmentFields(value, devices, sites) {
-  record(value, ['id', 'policy', 'legs'], 'shipment');
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    malformed('shipment must be an object');
+  }
+  const allowed = ['id', 'transportId', 'policy', 'legs'];
+  const keys = Object.keys(value);
+  if (keys.length < 3 || keys.some((key) => !allowed.includes(key)) ||
+      !Object.hasOwn(value, 'id') || !Object.hasOwn(value, 'policy') || !Object.hasOwn(value, 'legs')) {
+    malformed('shipment must contain id, policy and legs and only the optional transportId field');
+  }
   const id = identifier(value.id, 'shipment.id');
+  // The external waybill number may be reused across transports. transportId is
+  // the unique, stable identity of one actual transport; older registries omit
+  // it and the external id itself remains the transport identity.
+  const transportId = value.transportId === undefined ? id
+    : identifier(value.transportId, 'shipment.transportId');
   const policy = policyFields(value.policy);
   const legs = list(value.legs, 1, 32, 'shipment.legs').map((leg) => legFields(leg, devices, sites));
   for (let index = 1; index < legs.length; index++) {
@@ -100,6 +113,7 @@ function shipmentFields(value, devices, sites) {
   const legsById = indexed(legs, (leg) => leg.id, 'shipment legs');
   return {
     id,
+    transportId,
     policy,
     legs,
     legsById,
@@ -107,6 +121,46 @@ function shipmentFields(value, devices, sites) {
     destination: legs.at(-1).to,
     sites: new Set([legs[0].from, ...legs.map((leg) => leg.to)]),
   };
+}
+
+export function transportSummary(shipment) {
+  return {
+    transportId: shipment.transportId,
+    shipmentId: shipment.id,
+    waybillId: shipment.id,
+    origin: shipment.origin,
+    destination: shipment.destination,
+    legs: shipment.legs.map((leg) => ({
+      id: leg.id,
+      deviceId: leg.deviceId,
+      from: leg.from,
+      to: leg.to,
+      startsAt: leg.startsAt,
+      endsAt: leg.endsAt,
+    })),
+  };
+}
+
+// Resolve an HTTP path reference: either the unique transport identity or an
+// external waybill number that currently names exactly one registered transport.
+// A reused waybill with several transports produces an explicit ambiguity error
+// carrying the candidate identities instead of silently choosing one.
+export function resolveTransportRef(registry, ref) {
+  const exact = registry.transports.get(ref);
+  if (exact) {
+    return { shipment: exact, ambiguous: false };
+  }
+  const matches = registry.waybills.get(ref) ?? [];
+  if (matches.length === 1) {
+    return { shipment: matches[0], ambiguous: false };
+  }
+  if (matches.length === 0) {
+    throw new Problem(404, 'shipment_not_found', 'the transport identity or external waybill was not found');
+  }
+  throw new Problem(409, 'waybill_ambiguous',
+    'external waybill ' + ref + ' is reused by ' + matches.length +
+      ' transports; address the transport by its transportId or present the exact permit credential',
+    { waybillId: ref, candidates: matches.map(transportSummary) });
 }
 
 function byId(items) {
@@ -128,7 +182,13 @@ export function readRegistry(config) {
   const operators = indexed(operatorList, (operator) => operator.tokenHash, 'operator token hashes');
   const shipmentList = list(config.shipments, 1, 4096, 'shipments')
     .map((value) => shipmentFields(value, devices, sites));
-  const shipments = indexed(shipmentList, (shipment) => shipment.id, 'shipments');
+  const transports = indexed(shipmentList, (shipment) => shipment.transportId, 'shipment transportId');
+  const waybills = new Map();
+  for (const shipment of shipmentList) {
+    const group = waybills.get(shipment.id) ?? [];
+    group.push(shipment);
+    waybills.set(shipment.id, group);
+  }
   for (const shipment of shipmentList) {
     const requires = new Map([[shipment.origin, new Set(['issue'])]]);
     for (const leg of shipment.legs) {
@@ -152,9 +212,14 @@ export function readRegistry(config) {
     sites: [...sites].sort(),
     devices: byId(deviceList).map(({ id, publicKey }) => ({ id, publicKey })),
     operators: byId(operatorList),
-    shipments: byId(shipmentList).map(({ id, policy, legs }) => ({ id, policy, legs })),
+    shipments: [...shipmentList].sort((left, right) =>
+      left.transportId < right.transportId ? -1 : Number(left.transportId !== right.transportId))
+      .map(({ transportId, id, policy, legs }) => ({ transportId, id, policy, legs })),
   }));
-  return { futureSkewMs, maxPermitTtlMs, devices, operators, shipments, fingerprint };
+  return {
+    futureSkewMs, maxPermitTtlMs, devices, operators,
+    shipments: transports, transports, waybills, fingerprint,
+  };
 }
 
 export function authenticateOperator(registry, header) {

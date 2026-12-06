@@ -15,7 +15,9 @@ export function captureProof(shipment, assessment) {
   }));
   const body = {
     version: PROOF_VERSION,
-    shipmentId: shipment.id,
+    transportId: shipment.transportId,
+    shipmentId: shipment.transportId,
+    waybillId: shipment.id,
     origin: shipment.origin,
     destination: shipment.destination,
     policy: shipment.policy,
@@ -40,7 +42,7 @@ export function readEvidence(ledger, shipment, legId, digest) {
   if (!shipment.legsById.has(legId)) {
     throw new Problem(404, 'leg_not_found', 'shipment leg was not found');
   }
-  const row = ledger.signedEvidence(shipment.id, legId, hexDigest(digest, 'evidence digest'));
+  const row = ledger.signedEvidence(shipment.transportId, legId, hexDigest(digest, 'evidence digest'));
   if (!row) {
     throw new Problem(404, 'evidence_not_found', 'signed evidence was not found on this leg');
   }
@@ -55,9 +57,12 @@ export function canonicalEvidence(ledger, shipment, legId, cursor, limit) {
   if (!leg) {
     throw new Problem(404, 'leg_not_found', 'shipment leg was not found');
   }
-  const rows = ledger.canonicalThrough(shipment.id, legId, cursor + 1, MAX_SAMPLES - 1, limit + 1);
+  const rows = ledger.canonicalThrough(shipment.transportId, legId, cursor + 1, MAX_SAMPLES - 1, limit + 1);
   const page = rows.slice(0, limit);
   return {
+    transportId: shipment.transportId,
+    shipmentId: shipment.transportId,
+    waybillId: shipment.id,
     device: leg.deviceId,
     window: { startsAt: leg.startsAt, endsAt: leg.endsAt },
     evidence: page.map(evidenceView),
@@ -66,9 +71,12 @@ export function canonicalEvidence(ledger, shipment, legId, cursor, limit) {
 }
 
 export function auditPage(ledger, shipment, cursor, limit) {
-  const rows = ledger.auditAfter(shipment.id, cursor, limit + 1);
+  const rows = ledger.auditAfter(shipment.transportId, cursor, limit + 1);
   const page = rows.slice(0, limit);
   return {
+    transportId: shipment.transportId,
+    shipmentId: shipment.transportId,
+    waybillId: shipment.id,
     entries: page.map((row) => ({
       id: row.id,
       event: row.event,

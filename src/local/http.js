@@ -4,9 +4,12 @@ import { malformed, Problem, utf8Json } from '../wire/fields.js';
 
 const MAX_BODY = 8 * 1024;
 const id = '([A-Za-z0-9][A-Za-z0-9_-]{0,63})';
+const digest = '([0-9a-f]{64})';
 const shipmentPath = '/v1/shipments/' + id;
 const legPath = shipmentPath + '/legs/' + id;
 const permitPath = shipmentPath + '/permits/' + id;
+const globalPermitPath = '/v1/permits/' + id;
+const attributionPath = '/v1/attributions';
 
 function target(url) {
   if (!url || url.length > 2048 || !/^\/[A-Za-z0-9/_-]+(?:\?[^#]*)?$/.test(url)) {
@@ -94,8 +97,59 @@ const routeDefinitions = [
     method: 'POST', pattern: '/v1/messages', acceptsBody: true,
     handle(gateway, input) {
       const result = gateway.ingest(input.body);
-      const status = { duplicate: 200, accepted: 201, quarantined: 202, closed: 409 }[result.disposition];
+      const status = {
+        duplicate: 200,
+        accepted: 201,
+        quarantined: 202,
+        attribution_pending: 202,
+        closed: 409,
+      }[result.disposition];
       return [status, result];
+    },
+  },
+  {
+    method: 'GET', pattern: '/v1/waybills/' + id,
+    handle(gateway, { auth, params: [waybill] }) {
+      return [200, gateway.waybill(auth, waybill)];
+    },
+  },
+  {
+    method: 'POST', pattern: shipmentPath + '/attributions', acceptsBody: true,
+    handle(gateway, { auth, params: [shipment], body }) {
+      const result = gateway.resolveAttribution(auth, shipment, body);
+      return [result.replayed ? 200 : 201, result];
+    },
+  },
+  {
+    method: 'POST', pattern: attributionPath, acceptsBody: true,
+    handle(gateway, { auth, body }) {
+      const result = gateway.resolveAttributionByBody(auth, body);
+      return [result.replayed ? 200 : 201, result];
+    },
+  },
+  {
+    method: 'GET', pattern: attributionPath + '/pending', lower: 0, upper: 100,
+    handle(gateway, { auth, page }) {
+      return [200, gateway.attributionQueue(auth, page.limit)];
+    },
+  },
+  {
+    method: 'GET', pattern: attributionPath + '/' + digest,
+    handle(gateway, { auth, params: [digestValue] }) {
+      return [200, gateway.attributionDetail(auth, digestValue)];
+    },
+  },
+  {
+    method: 'GET', pattern: globalPermitPath,
+    handle(gateway, { auth, params: [permit] }) {
+      return [200, gateway.permitById(auth, permit)];
+    },
+  },
+  {
+    method: 'POST', pattern: globalPermitPath + '/redeem', acceptsBody: true,
+    handle(gateway, { auth, params: [permit], body }) {
+      const result = gateway.redeemById(auth, permit, body);
+      return [result.replayed ? 200 : 201, result];
     },
   },
   {

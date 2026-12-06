@@ -1,8 +1,8 @@
 import { evaluateEvidence } from '../chain/observations.js';
 import { SEAL_SLOT } from '../chain/intake.js';
-import { authorizeEnvelope, MAX_SAMPLES, parseEnvelope } from '../wire/envelope.js';
+import { authorizeForRoute, MAX_SAMPLES, parseEnvelope } from '../wire/envelope.js';
 import { hexDigest, identifier, list, malformed, record, sha256, timestamp } from '../wire/fields.js';
-import { readRegistry } from '../wire/registry.js';
+import { readRegistry, resolveTransportRef } from '../wire/registry.js';
 import { captureProof } from './proof.js';
 
 function receiptIssuer(registry, shipment, permit) {
@@ -58,7 +58,7 @@ function normalizePage(registry, shipment, leg, items, issuedAt) {
     if (receivedAt > issuedAt) {
       malformed('evidence was received after the permit was issued');
     }
-    const route = authorizeEnvelope(registry, envelope, receivedAt);
+    const route = authorizeForRoute(registry, envelope, shipment, leg, receivedAt);
     if (route.shipment !== shipment || route.leg !== leg) {
       malformed('evidence belongs to another leg or shipment');
     }
@@ -83,11 +83,16 @@ export function verifyHistoricalEvidence(config, bundle) {
     'status', 'finalizedAt', 'proofDigest',
   ], 'permit');
   const registry = readRegistry(config);
-  const shipment = registry.shipments.get(identifier(permit.shipmentId, 'permit.shipmentId'));
-  if (!shipment) malformed('permit is outside the registry');
+  const { shipment } = resolveTransportRef(registry, identifier(permit.shipmentId, 'permit.shipmentId'));
   const issuedAt = receiptIssuer(registry, shipment, permit);
   record(proof, ['digest', 'body'], 'proof');
-  record(proof.body, ['version', 'shipmentId', 'origin', 'destination', 'policy', 'legs'], 'proof body');
+  record(proof.body, [
+    'version', 'transportId', 'shipmentId', 'waybillId', 'origin', 'destination', 'policy', 'legs',
+  ], 'proof body');
+  if (proof.body.transportId !== shipment.transportId || proof.body.shipmentId !== shipment.transportId ||
+      proof.body.waybillId !== shipment.id) {
+    malformed('proof identity does not match the registered transport');
+  }
   const digest = hexDigest(proof.digest, 'proof.digest');
   if (digest !== permit.proofDigest || digest !== sha256(JSON.stringify(proof.body))) {
     malformed('permit and proof hashes disagree');
@@ -114,5 +119,5 @@ export function verifyHistoricalEvidence(config, bundle) {
   if (recomputed.digest !== digest) {
     malformed('recomputed route, policy and evidence do not match the issued proof');
   }
-  return { shipmentId: shipment.id, proofDigest: digest, verifiedLegs: evaluations.length };
+  return { shipmentId: shipment.transportId, proofDigest: digest, verifiedLegs: evaluations.length };
 }
